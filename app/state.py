@@ -10,11 +10,23 @@ from datetime import datetime
 from app import logger
 
 STATE_FILE = "/config/.deleterr_state.json"
-STATE_VERSION = 1
+STATE_VERSION = 2
+
+
+def _migrate_v1_to_v2(data: dict) -> dict:
+    """Migration from version 1 (keyed by library name) to version 2 (keyed by rule name).
+
+    Since the rules configuration is not available during migration, existing keys
+    are preserved. If rule names match the old library names, the transition is
+    seamless. If rules have different names, they will start fresh and old library
+    buckets will eventually be ignored or can be manually cleaned.
+    """
+    return data
+
 
 # One function per old version, upgrading its state dict to the next version. Bumping
 # STATE_VERSION needs an entry here, or old files are set aside and timers restart.
-MIGRATIONS = {}
+MIGRATIONS = {1: _migrate_v1_to_v2}
 
 
 class StateManager:
@@ -22,9 +34,9 @@ class StateManager:
 
     State file format:
     {
-        "version": 1,
+        "version": 2,
         "leaving_soon": {
-            "Movies": {
+            "Rule Name": {
                 "12345": "2026-03-01T13:27:49",
                 "12346": "2026-03-01T13:27:49"
             }
@@ -120,27 +132,27 @@ class StateManager:
                 pass
             raise
 
-    def get_tagged_dates(self, library_name: str) -> dict:
-        """Get {rating_key: iso_timestamp} for a library.
+    def get_tagged_dates(self, rule_name: str) -> dict:
+        """Get {rating_key: iso_timestamp} for a rule.
 
         Returns:
             Dict mapping rating key (str) to ISO timestamp string.
         """
         state = self.load()
-        return state.get("leaving_soon", {}).get(library_name, {})
+        return state.get("leaving_soon", {}).get(rule_name, {})
 
-    def set_tagged_dates(self, library_name: str, items: dict):
-        """Set tagged dates for a library, merging with existing entries.
+    def set_tagged_dates(self, rule_name: str, items: dict):
+        """Set tagged dates for a rule, merging with existing entries.
 
         Args:
-            library_name: Plex library name
+            rule_name: Name of the rule
             items: Dict mapping rating key (str) to ISO timestamp string.
                    New keys are added; existing keys are NOT overwritten
                    (preserves the original tagged date).
         """
         state = self.load()
         leaving_soon = state.setdefault("leaving_soon", {})
-        existing = leaving_soon.setdefault(library_name, {})
+        existing = leaving_soon.setdefault(rule_name, {})
 
         for key, ts in items.items():
             key_str = str(key)
@@ -149,56 +161,56 @@ class StateManager:
 
         self.save(state)
 
-    def remove_items(self, library_name: str, rating_keys: list):
+    def remove_items(self, rule_name: str, rating_keys: list):
         """Remove items from state (e.g., after deletion).
 
         Args:
-            library_name: Plex library name
+            rule_name: Name of the rule
             rating_keys: List of rating keys to remove
         """
         if not rating_keys:
             return
 
         state = self.load()
-        library_data = state.get("leaving_soon", {}).get(library_name, {})
-        if not library_data:
+        rule_data = state.get("leaving_soon", {}).get(rule_name, {})
+        if not rule_data:
             return
 
         for key in rating_keys:
-            library_data.pop(str(key), None)
+            rule_data.pop(str(key), None)
 
-        # Clean up empty library entries
-        if not library_data:
-            state.get("leaving_soon", {}).pop(library_name, None)
+        # Clean up empty rule entries
+        if not rule_data:
+            state.get("leaving_soon", {}).pop(rule_name, None)
 
         self.save(state)
 
-    def cleanup_library(self, library_name: str, active_rating_keys: set):
+    def cleanup_library(self, rule_name: str, active_rating_keys: set):
         """Remove stale entries that are no longer in any collection.
 
         Args:
-            library_name: Plex library name
+            rule_name: Name of the rule
             active_rating_keys: Set of rating keys that are currently tagged.
                                 Any keys not in this set will be removed.
         """
         state = self.load()
-        library_data = state.get("leaving_soon", {}).get(library_name, {})
-        if not library_data:
+        rule_data = state.get("leaving_soon", {}).get(rule_name, {})
+        if not rule_data:
             return
 
         active_str_keys = {str(k) for k in active_rating_keys}
-        stale_keys = [k for k in library_data if k not in active_str_keys]
+        stale_keys = [k for k in rule_data if k not in active_str_keys]
 
         if stale_keys:
             for key in stale_keys:
-                del library_data[key]
-            if not library_data:
-                state.get("leaving_soon", {}).pop(library_name, None)
+                del rule_data[key]
+            if not rule_data:
+                state.get("leaving_soon", {}).pop(rule_name, None)
             self.save(state)
             logger.debug(
-                "Cleaned up %d stale entries from state for library '%s'",
+                "Cleaned up %d stale entries from state for rule '%s'",
                 len(stale_keys),
-                library_name,
+                rule_name,
             )
 
     @staticmethod
